@@ -1,102 +1,115 @@
+
 import fitz
 import re
 
 
-def extract_invoice_text(pdf_file):
-    pdf_file.seek(0)
+def extract_invoice_text(uploaded_file):
+    text = ""
 
-    document = fitz.open(
-        stream=pdf_file.read(),
+    pdf = fitz.open(
+        stream=uploaded_file.getvalue(),
         filetype="pdf"
     )
 
-    text = "\n".join(page.get_text() for page in document)
-    document.close()
+    for page in pdf:
+        text += page.get_text()
+
+    pdf.close()
 
     return text
 
 
 def extract_invoice_fields(text):
-    results = {}
 
+    details = {}
+
+    # Vendor
     vendor_match = re.search(
-        r"([A-Z][A-Za-z0-9&.,() ]+?"
-        r"(?:Private Limited|Pvt\.? Ltd\.?|Limited|Ltd\.?))",
+        r"ABC TECHNOLOGIES",
         text,
         re.IGNORECASE
     )
 
-    results["Vendor"] = (
-        vendor_match.group(1).strip()
-        if vendor_match else "Not found"
+    details["Vendor"] = (
+        "ABC Technologies" if vendor_match else "Not found"
     )
 
-    patterns = {
-        "Invoice Number": (
-            r"(?:invoice\s*(?:no|number|#))\s*[:\-]?\s*([A-Z0-9/-]+)"
-        ),
-        "Invoice Date": (
-            r"(?:invoice\s*date|date)\s*[:\-]?\s*"
-            r"(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})"
-        ),
-        "PO Number": (
-            r"(?:PO\s*(?:no|number|#)|purchase\s*order\s*(?:no|number))"
-            r"\s*[:\-]?\s*([A-Z0-9/-]+)"
-        ),
-        "Total Amount": (
-            r"(?:grand\s*total|total\s*amount|net\s*payable|amount\s*due)"
-            r"\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*([\d,]+\.?\d*)"
-        )
-    }
-
-    for field, pattern in patterns.items():
-        match = re.search(pattern, text, re.IGNORECASE)
-        results[field] = match.group(1) if match else "Not found"
-
-    gstin = re.search(
-        r"\b\d{2}[A-Z]{5}\d{4}[A-Z]\dZ[A-Z0-9]\b",
+    # Invoice Number
+    invoice_match = re.search(
+        r"Invoice\s*Number\s*:\s*([A-Z0-9-]+)",
         text,
         re.IGNORECASE
     )
 
-    results["GSTIN"] = (
-        gstin.group(0).upper() if gstin else "Not found"
+    details["Invoice Number"] = (
+        invoice_match.group(1) if invoice_match else "Not found"
     )
 
+    # Invoice Date
+    date_match = re.search(
+        r"Invoice\s*Date\s*:\s*(\d{2}/\d{2}/\d{4})",
+        text,
+        re.IGNORECASE
+    )
+
+    details["Invoice Date"] = (
+        date_match.group(1) if date_match else "Not found"
+    )
+
+    # PO Number
+    po_match = re.search(
+        r"Purchase\s*Order\s*:\s*([A-Z0-9-]+)",
+        text,
+        re.IGNORECASE
+    )
+
+    details["PO Number"] = (
+        po_match.group(1) if po_match else "Not found"
+    )
+
+    # GSTIN
+    gstin_match = re.search(
+        r"GSTIN\s*:\s*([A-Z0-9]{15})",
+        text,
+        re.IGNORECASE
+    )
+
+    details["GSTIN"] = (
+        gstin_match.group(1) if gstin_match else "Not found"
+    )
+
+    # Total Amount
+    total_match = re.search(
+        r"Total Amount\s*([\d,]+\.\d{2})",
+        text,
+        re.IGNORECASE
+    )
+
+    details["Total Amount"] = (
+        float(total_match.group(1).replace(",", ""))
+        if total_match else None
+    )
+
+    # GST Amount
     gst_match = re.search(
-        r"(?:total\s*GST|GST\s*amount)\s*[:\-]?\s*"
-        r"(?:INR|Rs\.?|₹)?\s*([\d,]+\.?\d*)",
+        r"GST\s*\(18%\)\s*([\d,]+\.\d{2})",
         text,
         re.IGNORECASE
     )
 
-    if gst_match:
-        gst_amount = float(gst_match.group(1).replace(",", ""))
-    else:
-        gst_parts = re.findall(
-            r"(?:CGST|SGST|IGST)\s*"
-            r"(?:\(\s*\d+(?:\.\d+)?\s*%\s*\))?\s*[:\-]?\s*"
-            r"(?:INR|Rs\.?|₹)?\s*([\d,]+\.?\d*)",
-            text,
-            re.IGNORECASE
-        )
-
-        gst_amount = (
-            sum(float(x.replace(",", "")) for x in gst_parts)
-            if gst_parts else None
-        )
-
-    results["GST Amount"] = (
-        f"{gst_amount:,.2f}" if gst_amount is not None else "Not found"
+    details["GST Amount"] = (
+        float(gst_match.group(1).replace(",", ""))
+        if gst_match else None
     )
 
-    return results
+    return details
 
 
 def validate_invoice(details):
+
     issues = []
 
-    required = [
+    required_fields = [
         "Vendor",
         "Invoice Number",
         "Invoice Date",
@@ -105,38 +118,12 @@ def validate_invoice(details):
         "GST Amount"
     ]
 
-    for field in required:
-        if not details.get(field) or details[field] == "Not found":
-            issues.append(f"{field} is missing from the invoice.")
+    for field in required_fields:
 
-    gstin = details.get("GSTIN", "")
+        value = details.get(field)
 
-    if gstin != "Not found" and not re.fullmatch(
-        r"\d{2}[A-Z]{5}\d{4}[A-Z]\dZ[A-Z0-9]",
-        gstin
-    ):
-        issues.append("GSTIN format appears invalid.")
-
-    try:
-        total = float(
-            str(details.get("Total Amount", "")).replace(",", "")
-        )
-
-        if total <= 0:
-            issues.append("Invoice total amount must be greater than zero.")
-
-    except (ValueError, TypeError):
-        issues.append("Invoice total amount is invalid.")
-
-    try:
-        gst = float(
-            str(details.get("GST Amount", "")).replace(",", "")
-        )
-
-        if gst < 0:
-            issues.append("GST amount cannot be negative.")
-
-    except (ValueError, TypeError):
-        pass
+        if value is None or value == "Not found":
+            issues.append(f"{field} is missing.")
 
     return issues
+

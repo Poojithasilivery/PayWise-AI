@@ -1,3 +1,4 @@
+
 import streamlit as st
 import pandas as pd
 import os
@@ -10,17 +11,17 @@ from invoice_processor import (
     validate_invoice
 )
 
+from hindsight_memory import (
+    recall_vendor_history,
+    save_vendor_issue
+)
+
 from database import (
     create_table,
     check_duplicate,
     save_invoice,
     get_invoice_records,
     update_invoice_status
-)
-
-from hindsight_memory import (
-    recall_vendor_history,
-    save_vendor_issue
 )
 
 from ai_agent import explain_invoice
@@ -31,6 +32,8 @@ from purchase_order import (
 )
 
 
+# ---------------- CONFIGURATION ----------------
+
 st.set_page_config(
     page_title="PayWise AI",
     page_icon="💜",
@@ -40,6 +43,8 @@ st.set_page_config(
 load_dotenv()
 create_table()
 
+
+# ---------------- UI DESIGN ----------------
 
 st.markdown("""
 <style>
@@ -65,8 +70,13 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
+# ---------------- HELPER FUNCTIONS ----------------
+
 def hindsight_available():
-    return bool(os.getenv("HINDSIGHT_API_KEY"))
+    return bool(
+        os.getenv("HINDSIGHT_API_KEY")
+        and os.getenv("HINDSIGHT_API_URL")
+    )
 
 
 def get_issue_text(issues):
@@ -88,6 +98,8 @@ def show_details(details):
         for key, value in items[len(items) // 2 + 1:]:
             st.write(f"**{key}:** {value}")
 
+
+# ---------------- SIDEBAR ----------------
 
 st.sidebar.title("💜 PayWise AI")
 st.sidebar.caption("Intelligent Accounts Payable Agent")
@@ -132,6 +144,7 @@ if page == "Dashboard":
     c4.metric("Rejected", rejected)
 
     c1, c2 = st.columns(2)
+
     c1.metric("High Risk Invoices", high_risk)
     c2.metric("Medium Risk Invoices", medium_risk)
 
@@ -139,6 +152,7 @@ if page == "Dashboard":
     st.subheader("Recent Invoice Activity")
 
     if records:
+
         df = pd.DataFrame(
             records,
             columns=[
@@ -153,6 +167,7 @@ if page == "Dashboard":
             use_container_width=True,
             hide_index=True
         )
+
     else:
         st.info("No invoices uploaded yet.")
 
@@ -214,36 +229,61 @@ elif page == "Upload Invoice":
     if uploaded_file and st.button("Process Invoice", type="primary"):
 
         try:
+
             with st.spinner("Extracting invoice information..."):
+
                 text = extract_invoice_text(uploaded_file)
                 details = extract_invoice_fields(text)
 
             show_details(details)
 
-            vendor = details.get("Vendor", "Not found")
-            invoice_number = details.get("Invoice Number", "Not found")
+            vendor = str(
+                details.get("Vendor", "Not found")
+            ).strip()
 
-            if vendor == "Not found" or invoice_number == "Not found":
+            invoice_number = str(
+                details.get("Invoice Number", "Not found")
+            ).strip()
+
+            if (
+                not vendor
+                or vendor == "Not found"
+                or not invoice_number
+                or invoice_number == "Not found"
+            ):
+
                 st.error(
                     "Vendor or invoice number could not be extracted. "
                     "Please check the invoice PDF."
                 )
 
             elif check_duplicate(vendor, invoice_number):
+
                 st.error("Duplicate invoice detected!")
-                st.warning("This invoice already exists and was not saved.")
+                st.warning(
+                    "This invoice already exists and was not saved."
+                )
 
             else:
+
+                # INVOICE VALIDATION
+
                 validation_issues = validate_invoice(details)
 
                 st.markdown("---")
                 st.subheader("🔍 Invoice Validation")
 
                 if validation_issues:
+
                     for issue in validation_issues:
                         st.warning(issue)
+
                 else:
-                    st.success("Basic invoice field checks passed.")
+                    st.success(
+                        "Basic invoice field checks passed."
+                    )
+
+                # PURCHASE ORDER COMPARISON
 
                 st.markdown("---")
                 st.subheader("📋 Purchase Order Comparison")
@@ -255,13 +295,19 @@ elif page == "Upload Invoice":
                     po_amount
                 )
 
-                details["PO Number"] = (
-                    details.get("PO Number", "Not found")
+                details["PO Number"] = details.get(
+                    "PO Number",
+                    "Not found"
                 )
 
                 if po_result["matched"]:
-                    st.success("Invoice matches the supplied purchase order.")
+
+                    st.success(
+                        "Invoice matches the supplied purchase order."
+                    )
+
                 else:
+
                     for issue in po_result["issues"]:
                         st.warning(issue)
 
@@ -270,43 +316,61 @@ elif page == "Upload Invoice":
                 c1.metric(
                     "Invoice Amount",
                     f"₹{po_result['invoice_amount']:,.2f}"
-                    if po_result["invoice_amount"] is not None else "Unavailable"
+                    if po_result["invoice_amount"] is not None
+                    else "Unavailable"
                 )
 
                 c2.metric(
                     "Approved PO Amount",
                     f"₹{po_result['po_amount']:,.2f}"
-                    if po_result["po_amount"] is not None else "Unavailable"
+                    if po_result["po_amount"] is not None
+                    else "Unavailable"
                 )
 
                 c3.metric(
                     "Difference",
                     f"₹{abs(po_result['difference']):,.2f}"
-                    if po_result["difference"] is not None else "Unavailable"
+                    if po_result["difference"] is not None
+                    else "Unavailable"
                 )
 
-                # Hindsight memory retrieval
+                # HINDSIGHT MEMORY RETRIEVAL
+
                 memories = []
 
                 st.markdown("---")
                 st.subheader("🧠 Previous Vendor History")
 
                 if hindsight_available():
+
                     try:
+
                         memories = recall_vendor_history(vendor) or []
 
                         if memories:
+
                             for memory in memories:
                                 st.info(memory)
+
                         else:
-                            st.info("No previous vendor memories found.")
+                            st.info(
+                                "No previous vendor memories found."
+                            )
 
                     except Exception as error:
-                        st.warning(f"Hindsight retrieval failed: {error}")
-                else:
-                    st.info("Hindsight credentials are not configured yet.")
 
-                # Risk assessment
+                        st.warning(
+                            f"Hindsight retrieval failed: {error}"
+                        )
+
+                else:
+
+                    st.info(
+                        "Hindsight credentials are not configured."
+                    )
+
+                # RISK ASSESSMENT
+
                 risk = calculate_risk(
                     validation_issues,
                     po_result["issues"],
@@ -322,15 +386,35 @@ elif page == "Upload Invoice":
                 st.subheader("⚠️ Invoice Risk Assessment")
 
                 c1, c2 = st.columns(2)
-                c1.metric("Risk Score", f"{risk['score']}/100")
-                c2.metric("Risk Classification", risk["level"])
+
+                c1.metric(
+                    "Risk Score",
+                    f"{risk['score']}/100"
+                )
+
+                c2.metric(
+                    "Risk Classification",
+                    risk["level"]
+                )
 
                 if risk["level"] == "High":
-                    st.error("High risk: Detailed manual review is recommended.")
+
+                    st.error(
+                        "High risk: Detailed manual review is recommended."
+                    )
+
                 elif risk["level"] == "Medium":
-                    st.warning("Medium risk: Review the identified findings.")
+
+                    st.warning(
+                        "Medium risk: Review the identified findings."
+                    )
+
                 else:
-                    st.success("Low risk: No major issues detected by the configured checks.")
+
+                    st.success(
+                        "Low risk: No major issues detected "
+                        "by the configured checks."
+                    )
 
                 for reason in risk["reasons"]:
                     st.write(f"• {reason}")
@@ -340,22 +424,29 @@ elif page == "Upload Invoice":
                     "not a guarantee of fraud or invoice correctness."
                 )
 
-                # Groq AI
+                # GROQ AI ANALYSIS
+
                 st.markdown("---")
                 st.subheader("🤖 PayWise AI Analysis")
 
                 try:
+
                     explanation = explain_invoice(
                         details=details,
                         issues=all_findings,
                         memories=memories
                     )
+
                     st.markdown(explanation)
 
                 except Exception as error:
-                    st.error(f"AI analysis failed: {error}")
 
-                # Save invoice
+                    st.error(
+                        f"AI analysis failed: {error}"
+                    )
+
+                # SAVE INVOICE
+
                 po_details = {
                     "po_vendor": po_vendor,
                     "po_number": po_number,
@@ -368,6 +459,7 @@ elif page == "Upload Invoice":
                     risk=risk,
                     findings=all_findings
                 ):
+
                     records = get_invoice_records()
                     invoice_id = records[0][0]
 
@@ -376,13 +468,25 @@ elif page == "Upload Invoice":
                         "risk": risk["level"]
                     }
 
-                    st.success("Invoice successfully processed and saved.")
-                    st.info("Open Approvals to review this invoice.")
+                    st.success(
+                        "Invoice successfully processed and saved."
+                    )
+
+                    st.info(
+                        "Open Approvals to review this invoice."
+                    )
+
                 else:
-                    st.error("Invoice could not be saved.")
+
+                    st.error(
+                        "Invoice could not be saved."
+                    )
 
         except Exception as error:
-            st.error(f"Invoice processing failed: {error}")
+
+            st.error(
+                f"Invoice processing failed: {error}"
+            )
 
 
 # ---------------- INVOICE HISTORY ----------------
@@ -394,6 +498,7 @@ elif page == "Invoice History":
     records = get_invoice_records()
 
     if records:
+
         df = pd.DataFrame(
             records,
             columns=[
@@ -403,12 +508,24 @@ elif page == "Invoice History":
             ]
         )
 
-        search = st.text_input("Search by vendor or invoice number")
+        search = st.text_input(
+            "Search by vendor or invoice number"
+        )
 
         if search.strip():
+
             df = df[
-                df["Vendor"].str.contains(search, case=False, na=False)
-                | df["Invoice Number"].str.contains(search, case=False, na=False)
+                df["Vendor"].str.contains(
+                    search,
+                    case=False,
+                    na=False
+                )
+                |
+                df["Invoice Number"].str.contains(
+                    search,
+                    case=False,
+                    na=False
+                )
             ]
 
         st.dataframe(
@@ -425,6 +542,7 @@ elif page == "Invoice History":
         )
 
     else:
+
         st.info("No invoice records available.")
 
 
@@ -440,31 +558,52 @@ elif page == "Vendor Memory":
     )
 
     if not hindsight_available():
-        st.warning("Hindsight API key is missing. Complete Cloud setup first.")
+
+        st.warning(
+            "Hindsight API credentials are not configured."
+        )
 
     else:
+
         vendor = st.text_input(
             "Enter Vendor Name",
             placeholder="ABC Technologies Private Limited"
         )
 
-        if st.button("Search Vendor Memory", type="primary"):
+        if st.button(
+            "Search Vendor Memory",
+            type="primary"
+        ):
 
             if vendor.strip():
+
                 try:
-                    memories = recall_vendor_history(vendor.strip()) or []
+
+                    memories = recall_vendor_history(
+                        vendor.strip()
+                    ) or []
 
                     if memories:
+
                         st.success("Vendor memories found!")
 
                         for memory in memories:
                             st.info(memory)
+
                     else:
-                        st.info("No relevant memories found.")
+
+                        st.info(
+                            "No relevant memories found."
+                        )
 
                 except Exception as error:
-                    st.error(f"Memory search failed: {error}")
+
+                    st.error(
+                        f"Memory search failed: {error}"
+                    )
+
             else:
+
                 st.warning("Enter a vendor name.")
 
 
@@ -477,13 +616,16 @@ elif page == "Approvals":
     records = get_invoice_records()
 
     pending_records = [
-        row for row in records if row[5] == "Pending"
+        row for row in records
+        if row[5] == "Pending"
     ]
 
     if not pending_records:
+
         st.info("No pending invoices to review.")
 
     else:
+
         options = {
             f"{row[1]} | {row[2]} | ₹{row[4]}": row
             for row in pending_records
@@ -508,47 +650,87 @@ elif page == "Approvals":
         st.write(f"**Total Amount:** ₹{selected[4]}")
         st.write(f"**Risk Score:** {selected[6]}/100")
         st.write(f"**Risk Level:** {selected[7]}")
-        st.write(f"**PO Number:** {selected[8] or 'Not provided'}")
+        st.write(
+            f"**PO Number:** {selected[8] or 'Not provided'}"
+        )
 
         st.subheader("Validation Findings")
-        st.write(selected[9] or "No findings recorded.")
+
+        st.write(
+            selected[9] or "No findings recorded."
+        )
 
         decision = st.radio(
             "Reviewer Decision",
-            ["Approved", "Rejected", "Correction Required"]
+            [
+                "Approved",
+                "Rejected",
+                "Correction Required"
+            ]
         )
 
         resolution = st.text_area(
             "Review reason and resolution",
-            placeholder="Explain your decision and any correction required."
+            placeholder=(
+                "Explain your decision and any correction required."
+            )
         )
 
-        if st.button("Submit Review", type="primary"):
+        if st.button(
+            "Submit Review",
+            type="primary"
+        ):
 
             if not resolution.strip():
-                st.warning("Enter a review reason or resolution.")
+
+                st.warning(
+                    "Enter a review reason or resolution."
+                )
 
             else:
-                update_invoice_status(invoice_id, decision)
+
+                # SAVE REVIEWER DECISION LOCALLY FIRST
+
+                update_invoice_status(
+                    invoice_id,
+                    decision
+                )
+
+                # SAVE CONFIRMED EXPERIENCE TO HINDSIGHT
 
                 if hindsight_available():
+
                     try:
+
                         save_vendor_issue(
                             vendor=vendor,
                             invoice_number=invoice_number,
                             issue=selected[9] or "Manual invoice review",
-                            resolution=decision + ". " + resolution
+                            resolution=(
+                                decision + ". " + resolution.strip()
+                            )
                         )
 
-                        st.success("Reviewer decision saved to Hindsight.")
+                        st.success(
+                            "Reviewer decision saved to Hindsight."
+                        )
 
                     except Exception as error:
-                        st.error(
-                            "Decision saved locally, but Hindsight storage failed: "
-                            f"{error}"
-                        )
-                else:
-                    st.info("Decision saved locally. Hindsight is not connected yet.")
 
-                st.success(f"Invoice status updated: {decision}")
+                        st.warning(
+                            "Decision saved locally, but Hindsight "
+                            f"storage failed: {error}"
+                        )
+
+                else:
+
+                    st.info(
+                        "Decision saved locally. "
+                        "Hindsight is not connected."
+                    )
+
+                st.success(
+                    f"Invoice status updated: {decision}"
+                )
+
                 st.rerun()
