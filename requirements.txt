@@ -1,0 +1,7 @@
+streamlit
+hindsight-client
+groq
+python-dotenv
+pymupdf
+pandas
+plotly
