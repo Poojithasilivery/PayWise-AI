@@ -1,28 +1,45 @@
-
 import streamlit as st
 import pandas as pd
-import sqlite3
 import os
 
 from dotenv import load_dotenv
-from invoice_processor import extract_invoice_text, extract_invoice_fields
-from database import create_table, check_duplicate, save_invoice
-from hindsight_memory import recall_vendor_history, save_vendor_issue
+
+from invoice_processor import (
+    extract_invoice_text,
+    extract_invoice_fields,
+    validate_invoice
+)
+
+from database import (
+    create_table,
+    check_duplicate,
+    save_invoice,
+    get_invoice_records,
+    update_invoice_status
+)
+
+from hindsight_memory import (
+    recall_vendor_history,
+    save_vendor_issue
+)
+
 from ai_agent import explain_invoice
 
-# ---------------- CONFIGURATION ----------------
+from purchase_order import (
+    compare_invoice_with_po,
+    calculate_risk
+)
+
 
 st.set_page_config(
     page_title="PayWise AI",
     page_icon="💜",
-    layout="wide",
-    initial_sidebar_state="expanded"
+    layout="wide"
 )
 
 load_dotenv()
 create_table()
 
-# ---------------- CUSTOM DESIGN ----------------
 
 st.markdown("""
 <style>
@@ -30,164 +47,50 @@ st.markdown("""
     background-color: #F8F7FC;
     color: #292743;
 }
-
-html, body, p, label, li, span,
-h1, h2, h3, h4, h5, h6 {
-    color: #292743;
-}
-
-h1, h2, h3 {
-    font-weight: 700;
-}
-
 [data-testid="stSidebar"] {
     background-color: #EFEDF8;
 }
-
-[data-testid="stSidebar"] p,
-[data-testid="stSidebar"] label,
-[data-testid="stSidebar"] span {
-    color: #292743 !important;
-}
-
 [data-testid="stMetric"] {
     background-color: #EAE7F7;
-    padding: 20px;
-    border-radius: 15px;
-    border: 1px solid #DCD6F0;
+    padding: 18px;
+    border-radius: 14px;
 }
-
-[data-testid="stMetricLabel"] {
-    color: #625B7D !important;
-}
-
-[data-testid="stMetricValue"] {
-    color: #292743 !important;
-}
-
 .stButton > button {
-    background-color: #8172C5 !important;
-    color: white !important;
-    border: none !important;
-    border-radius: 10px !important;
-    font-weight: 600 !important;
-    padding: 10px 22px !important;
-}
-
-.stButton > button p {
-    color: white !important;
-}
-
-.stButton > button:hover {
-    background-color: #6858A9 !important;
-    color: white !important;
-}
-
-.stTextInput input,
-.stTextArea textarea {
-    background-color: white !important;
-    color: #292743 !important;
-    border: 1px solid #D5D0E5 !important;
-    border-radius: 9px !important;
-}
-
-[data-baseweb="select"] {
-    background-color: white !important;
-    color: #292743 !important;
-}
-
-[data-testid="stFileUploader"] {
-    background-color: #F0EFF9;
-    border: 1px dashed #A99BD8;
-    border-radius: 12px;
-    padding: 15px;
-}
-
-[data-testid="stDataFrame"] {
-    border: 1px solid #E0DCEC;
-    border-radius: 12px;
-}
-
-[data-testid="stAlert"] {
-    border-radius: 12px;
-}
-
-hr {
-    border-color: #DED9EB;
+    background-color: #8172C5;
+    color: white;
+    border-radius: 10px;
+    border: none;
 }
 </style>
 """, unsafe_allow_html=True)
 
 
-# ---------------- DATABASE FUNCTIONS ----------------
-
-def get_invoice_records():
-
-    conn = sqlite3.connect("paywise.db")
-
-    rows = conn.execute("""
-        SELECT id, vendor, invoice_number, invoice_date,
-               total_amount, status
-        FROM invoices
-        ORDER BY id DESC
-    """).fetchall()
-
-    conn.close()
-
-    return rows
-
-
-def update_invoice_status(invoice_id, status):
-
-    conn = sqlite3.connect("paywise.db")
-
-    conn.execute(
-        "UPDATE invoices SET status = ? WHERE id = ?",
-        (status, invoice_id)
-    )
-
-    conn.commit()
-    conn.close()
-
-
-def validate_invoice(details):
-
-    issues = []
-
-    required_fields = [
-        "Vendor",
-        "Invoice Number",
-        "Invoice Date",
-        "GSTIN",
-        "Total Amount"
-    ]
-
-    for field in required_fields:
-
-        if (
-            not details.get(field)
-            or details[field] == "Not found"
-        ):
-            issues.append(f"Missing {field}")
-
-    gstin = details.get("GSTIN", "")
-
-    if gstin != "Not found" and len(gstin) != 15:
-        issues.append("GSTIN format needs manual verification")
-
-    return issues
-
-
 def hindsight_available():
-
     return bool(os.getenv("HINDSIGHT_API_KEY"))
 
 
-# ---------------- SIDEBAR ----------------
+def get_issue_text(issues):
+    return "; ".join(issues) if issues else "No issues detected."
 
-st.sidebar.markdown("# 💜 PayWise AI")
+
+def show_details(details):
+    st.subheader("Extracted Invoice Details")
+
+    col1, col2 = st.columns(2)
+
+    items = list(details.items())
+
+    with col1:
+        for key, value in items[:len(items) // 2 + 1]:
+            st.write(f"**{key}:** {value}")
+
+    with col2:
+        for key, value in items[len(items) // 2 + 1:]:
+            st.write(f"**{key}:** {value}")
+
+
+st.sidebar.title("💜 PayWise AI")
 st.sidebar.caption("Intelligent Accounts Payable Agent")
-st.sidebar.markdown("---")
 
 page = st.sidebar.radio(
     "MAIN MENU",
@@ -200,10 +103,6 @@ page = st.sidebar.radio(
     ]
 )
 
-st.sidebar.markdown("---")
-st.sidebar.caption("AI-powered invoice management")
-st.sidebar.caption("Python | Groq | Hindsight")
-
 
 # ---------------- DASHBOARD ----------------
 
@@ -212,263 +111,278 @@ if page == "Dashboard":
     st.title("Welcome to PayWise AI 💜")
 
     st.write(
-        "Your intelligent accounts payable assistant. "
-        "Manage invoices, detect issues and learn from vendor history."
+        "Manage invoices, detect discrepancies, compare purchase orders "
+        "and learn from previous vendor issues."
     )
-
-    st.markdown("---")
 
     records = get_invoice_records()
 
     total = len(records)
+    pending = sum(row[5] == "Pending" for row in records)
+    approved = sum(row[5] == "Approved" for row in records)
+    rejected = sum(row[5] == "Rejected" for row in records)
+    high_risk = sum(row[7] == "High" for row in records)
+    medium_risk = sum(row[7] == "Medium" for row in records)
 
-    pending = sum(
-        1 for row in records if row[5] == "Pending"
-    )
+    c1, c2, c3, c4 = st.columns(4)
 
-    approved = sum(
-        1 for row in records if row[5] == "Approved"
-    )
+    c1.metric("Total Invoices", total)
+    c2.metric("Pending", pending)
+    c3.metric("Approved", approved)
+    c4.metric("Rejected", rejected)
 
-    rejected = sum(
-        1 for row in records if row[5] == "Rejected"
-    )
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric("Total Invoices", total)
-    col2.metric("Pending", pending)
-    col3.metric("Approved", approved)
-    col4.metric("Rejected", rejected)
+    c1, c2 = st.columns(2)
+    c1.metric("High Risk Invoices", high_risk)
+    c2.metric("Medium Risk Invoices", medium_risk)
 
     st.markdown("---")
     st.subheader("Recent Invoice Activity")
 
     if records:
-
         df = pd.DataFrame(
             records,
             columns=[
-                "ID", "Vendor", "Invoice Number",
-                "Invoice Date", "Total Amount", "Status"
+                "ID", "Vendor", "Invoice Number", "Invoice Date",
+                "Total Amount", "Status", "Risk Score", "Risk Level",
+                "PO Number", "Findings"
             ]
         )
 
         st.dataframe(
-            df,
+            df.drop(columns=["Findings"]),
             use_container_width=True,
             hide_index=True
         )
-
     else:
-
-        st.info("No invoices yet. Upload your first invoice.")
+        st.info("No invoices uploaded yet.")
 
     st.markdown("---")
-    st.subheader("PayWise AI Features")
+    st.subheader("PayWise AI Capabilities")
 
     col1, col2 = st.columns(2)
 
     with col1:
-
         st.markdown("### 📄 Invoice Processing")
-        st.write("Extract invoice details from PDF files.")
+        st.write("Extract details from uploaded PDF invoices.")
 
-        st.markdown("### 🔍 Issue Detection")
-        st.write("Detect missing fields and duplicate invoices.")
+        st.markdown("### 📋 Purchase Order Matching")
+        st.write("Compare invoice vendor, PO number and amount.")
 
     with col2:
+        st.markdown("### ⚠️ Risk Assessment")
+        st.write("Classify invoices as Low, Medium or High risk.")
 
         st.markdown("### 🧠 Vendor Memory")
-        st.write("Recall previous vendor issues and resolutions.")
-
-        st.markdown("### 🤖 AI Analysis")
-        st.write("Generate explanations and reviewer recommendations.")
+        st.write("Recall previous issues and reviewer resolutions.")
 
 
 # ---------------- UPLOAD INVOICE ----------------
 
 elif page == "Upload Invoice":
 
-    st.title("📄 Upload Invoice")
+    st.title("📄 Upload and Analyze Invoice")
 
     st.write(
-        "Upload a PDF invoice to extract, validate and analyze its details."
+        "Upload an invoice, provide its purchase order details, "
+        "and let PayWise AI analyze potential discrepancies."
     )
 
     uploaded_file = st.file_uploader(
-        "Choose your invoice PDF",
-        type=["pdf"]
+        "Upload invoice PDF",
+        type=["pdf"],
+        key="invoice_upload"
     )
 
-    if uploaded_file is not None:
+    st.markdown("---")
+    st.subheader("Purchase Order Details")
 
-        if st.button("Process Invoice", type="primary"):
+    po_vendor = st.text_input(
+        "Purchase Order Vendor",
+        placeholder="ABC Technologies Private Limited"
+    )
 
-            try:
+    po_number = st.text_input(
+        "Purchase Order Number",
+        placeholder="PO-101"
+    )
 
-                with st.spinner("Extracting invoice details..."):
+    po_amount = st.text_input(
+        "Approved Purchase Order Amount",
+        placeholder="70800"
+    )
 
-                    text = extract_invoice_text(uploaded_file)
-                    details = extract_invoice_fields(text)
+    if uploaded_file and st.button("Process Invoice", type="primary"):
 
-                st.markdown("---")
-                st.subheader("Extracted Invoice Details")
+        try:
+            with st.spinner("Extracting invoice information..."):
+                text = extract_invoice_text(uploaded_file)
+                details = extract_invoice_fields(text)
 
-                col1, col2 = st.columns(2)
+            show_details(details)
 
-                fields = list(details.items())
+            vendor = details.get("Vendor", "Not found")
+            invoice_number = details.get("Invoice Number", "Not found")
 
-                with col1:
-                    for field, value in fields[:3]:
-                        st.write(f"**{field}:** {value}")
-
-                with col2:
-                    for field, value in fields[3:]:
-                        st.write(f"**{field}:** {value}")
-
-                vendor = details.get("Vendor", "Not found")
-                invoice_number = details.get(
-                    "Invoice Number", "Not found"
+            if vendor == "Not found" or invoice_number == "Not found":
+                st.error(
+                    "Vendor or invoice number could not be extracted. "
+                    "Please check the invoice PDF."
                 )
 
-                if (
-                    vendor == "Not found"
-                    or invoice_number == "Not found"
-                ):
+            elif check_duplicate(vendor, invoice_number):
+                st.error("Duplicate invoice detected!")
+                st.warning("This invoice already exists and was not saved.")
 
-                    st.error(
-                        "Vendor or invoice number is missing. "
-                        "Please check the invoice."
-                    )
+            else:
+                validation_issues = validate_invoice(details)
 
-                elif check_duplicate(vendor, invoice_number):
+                st.markdown("---")
+                st.subheader("🔍 Invoice Validation")
 
-                    st.error("Duplicate Invoice Detected!")
-
-                    st.warning(
-                        "This vendor and invoice number already exist."
-                    )
-
+                if validation_issues:
+                    for issue in validation_issues:
+                        st.warning(issue)
                 else:
+                    st.success("Basic invoice field checks passed.")
 
-                    issues = validate_invoice(details)
+                st.markdown("---")
+                st.subheader("📋 Purchase Order Comparison")
 
-                    st.markdown("---")
-                    st.subheader("🔍 Invoice Validation")
+                po_result = compare_invoice_with_po(
+                    details,
+                    po_vendor,
+                    po_number,
+                    po_amount
+                )
 
-                    if issues:
+                details["PO Number"] = (
+                    details.get("PO Number", "Not found")
+                )
 
-                        st.warning("Potential issues found:")
+                if po_result["matched"]:
+                    st.success("Invoice matches the supplied purchase order.")
+                else:
+                    for issue in po_result["issues"]:
+                        st.warning(issue)
 
-                        for issue in issues:
-                            st.write(f"• {issue}")
+                c1, c2, c3 = st.columns(3)
 
-                    else:
+                c1.metric(
+                    "Invoice Amount",
+                    f"₹{po_result['invoice_amount']:,.2f}"
+                    if po_result["invoice_amount"] is not None else "Unavailable"
+                )
 
-                        st.success(
-                            "Basic field checks passed. "
-                            "Manual review is still required."
-                        )
+                c2.metric(
+                    "Approved PO Amount",
+                    f"₹{po_result['po_amount']:,.2f}"
+                    if po_result["po_amount"] is not None else "Unavailable"
+                )
 
-                    # Hindsight vendor history
-                    st.markdown("---")
-                    st.subheader("🧠 Previous Vendor History")
+                c3.metric(
+                    "Difference",
+                    f"₹{abs(po_result['difference']):,.2f}"
+                    if po_result["difference"] is not None else "Unavailable"
+                )
 
-                    memories = []
+                # Hindsight memory retrieval
+                memories = []
 
-                    if hindsight_available():
+                st.markdown("---")
+                st.subheader("🧠 Previous Vendor History")
 
-                        try:
-
-                            with st.spinner(
-                                "Retrieving previous vendor memories..."
-                            ):
-
-                                memories = recall_vendor_history(vendor)
-
-                            if memories:
-
-                                for memory in memories:
-                                    st.info(memory)
-
-                            else:
-
-                                st.info(
-                                    "No relevant previous vendor memories found."
-                                )
-
-                        except Exception as error:
-
-                            st.warning(
-                                f"Hindsight retrieval failed: {error}"
-                            )
-
-                    else:
-
-                        st.info(
-                            "Hindsight credentials are not configured yet."
-                        )
-
-                    # Groq AI analysis
-                    st.markdown("---")
-                    st.subheader("🤖 PayWise AI Analysis")
-
+                if hindsight_available():
                     try:
+                        memories = recall_vendor_history(vendor) or []
 
-                        with st.spinner(
-                            "AI is analyzing the invoice..."
-                        ):
-
-                            ai_explanation = explain_invoice(
-                                details=details,
-                                issues=issues,
-                                memories=memories
-                            )
-
-                        st.markdown(ai_explanation)
+                        if memories:
+                            for memory in memories:
+                                st.info(memory)
+                        else:
+                            st.info("No previous vendor memories found.")
 
                     except Exception as error:
+                        st.warning(f"Hindsight retrieval failed: {error}")
+                else:
+                    st.info("Hindsight credentials are not configured yet.")
 
-                        st.error(
-                            f"AI analysis failed: {error}"
-                        )
+                # Risk assessment
+                risk = calculate_risk(
+                    validation_issues,
+                    po_result["issues"],
+                    memories
+                )
 
-                    # Save invoice
-                    if save_invoice(details):
+                all_findings = (
+                    validation_issues
+                    + po_result["issues"]
+                )
 
-                        records = get_invoice_records()
-                        invoice_id = records[0][0]
+                st.markdown("---")
+                st.subheader("⚠️ Invoice Risk Assessment")
 
-                        issue_text = (
-                            "; ".join(issues)
-                            if issues
-                            else "No basic field validation issues detected"
-                        )
+                c1, c2 = st.columns(2)
+                c1.metric("Risk Score", f"{risk['score']}/100")
+                c2.metric("Risk Classification", risk["level"])
 
-                        st.session_state[
-                            f"review_{invoice_id}"
-                        ] = {
-                            "vendor": vendor,
-                            "invoice_number": invoice_number,
-                            "issue": issue_text
-                        }
+                if risk["level"] == "High":
+                    st.error("High risk: Detailed manual review is recommended.")
+                elif risk["level"] == "Medium":
+                    st.warning("Medium risk: Review the identified findings.")
+                else:
+                    st.success("Low risk: No major issues detected by the configured checks.")
 
-                        st.success(
-                            "Invoice processed and saved successfully!"
-                        )
+                for reason in risk["reasons"]:
+                    st.write(f"• {reason}")
 
-                        st.info(
-                            "Go to Approvals to review this invoice."
-                        )
+                st.caption(
+                    "Risk score is a rule-based screening indicator, "
+                    "not a guarantee of fraud or invoice correctness."
+                )
 
-                    else:
+                # Groq AI
+                st.markdown("---")
+                st.subheader("🤖 PayWise AI Analysis")
 
-                        st.error("Unable to save invoice.")
+                try:
+                    explanation = explain_invoice(
+                        details=details,
+                        issues=all_findings,
+                        memories=memories
+                    )
+                    st.markdown(explanation)
 
-            except Exception as error:
+                except Exception as error:
+                    st.error(f"AI analysis failed: {error}")
 
-                st.error(f"Invoice processing failed: {error}")
+                # Save invoice
+                po_details = {
+                    "po_vendor": po_vendor,
+                    "po_number": po_number,
+                    "po_amount": po_amount
+                }
+
+                if save_invoice(
+                    details,
+                    po_details=po_details,
+                    risk=risk,
+                    findings=all_findings
+                ):
+                    records = get_invoice_records()
+                    invoice_id = records[0][0]
+
+                    st.session_state[f"review_{invoice_id}"] = {
+                        "issue": get_issue_text(all_findings),
+                        "risk": risk["level"]
+                    }
+
+                    st.success("Invoice successfully processed and saved.")
+                    st.info("Open Approvals to review this invoice.")
+                else:
+                    st.error("Invoice could not be saved.")
+
+        except Exception as error:
+            st.error(f"Invoice processing failed: {error}")
 
 
 # ---------------- INVOICE HISTORY ----------------
@@ -477,28 +391,40 @@ elif page == "Invoice History":
 
     st.title("📚 Invoice History")
 
-    st.write("View all previously uploaded invoices.")
-
     records = get_invoice_records()
 
     if records:
-
         df = pd.DataFrame(
             records,
             columns=[
-                "ID", "Vendor", "Invoice Number",
-                "Invoice Date", "Total Amount", "Status"
+                "ID", "Vendor", "Invoice Number", "Invoice Date",
+                "Total Amount", "Status", "Risk Score", "Risk Level",
+                "PO Number", "Findings"
             ]
         )
 
+        search = st.text_input("Search by vendor or invoice number")
+
+        if search.strip():
+            df = df[
+                df["Vendor"].str.contains(search, case=False, na=False)
+                | df["Invoice Number"].str.contains(search, case=False, na=False)
+            ]
+
         st.dataframe(
-            df,
+            df.drop(columns=["Findings"]),
             use_container_width=True,
             hide_index=True
         )
 
-    else:
+        st.download_button(
+            "Download Invoice Report",
+            data=df.to_csv(index=False).encode("utf-8"),
+            file_name="paywise_invoice_report.csv",
+            mime="text/csv"
+        )
 
+    else:
         st.info("No invoice records available.")
 
 
@@ -509,19 +435,14 @@ elif page == "Vendor Memory":
     st.title("🧠 Vendor Memory")
 
     st.write(
-        "Search previous invoice issues and resolutions "
+        "Search previous invoice discrepancies and resolutions "
         "stored using Hindsight."
     )
 
     if not hindsight_available():
-
-        st.warning(
-            "Hindsight API key is missing. "
-            "Complete Hindsight Cloud setup to activate this page."
-        )
+        st.warning("Hindsight API key is missing. Complete Cloud setup first.")
 
     else:
-
         vendor = st.text_input(
             "Enter Vendor Name",
             placeholder="ABC Technologies Private Limited"
@@ -530,31 +451,21 @@ elif page == "Vendor Memory":
         if st.button("Search Vendor Memory", type="primary"):
 
             if vendor.strip():
-
                 try:
-
-                    with st.spinner("Searching vendor memories..."):
-
-                        memories = recall_vendor_history(vendor.strip())
+                    memories = recall_vendor_history(vendor.strip()) or []
 
                     if memories:
-
                         st.success("Vendor memories found!")
 
                         for memory in memories:
                             st.info(memory)
-
                     else:
-
                         st.info("No relevant memories found.")
 
                 except Exception as error:
-
                     st.error(f"Memory search failed: {error}")
-
             else:
-
-                st.warning("Please enter a vendor name.")
+                st.warning("Enter a vendor name.")
 
 
 # ---------------- APPROVALS ----------------
@@ -563,11 +474,6 @@ elif page == "Approvals":
 
     st.title("✅ Invoice Approvals")
 
-    st.write(
-        "Review invoices and record decisions. "
-        "Confirmed decisions can be saved to Hindsight."
-    )
-
     records = get_invoice_records()
 
     pending_records = [
@@ -575,18 +481,16 @@ elif page == "Approvals":
     ]
 
     if not pending_records:
-
         st.info("No pending invoices to review.")
 
     else:
-
         options = {
             f"{row[1]} | {row[2]} | ₹{row[4]}": row
             for row in pending_records
         }
 
         selected_label = st.selectbox(
-            "Select an invoice",
+            "Select invoice",
             list(options.keys())
         )
 
@@ -596,99 +500,55 @@ elif page == "Approvals":
         vendor = selected[1]
         invoice_number = selected[2]
 
-        st.markdown("---")
         st.subheader("Invoice Information")
 
         st.write(f"**Vendor:** {vendor}")
         st.write(f"**Invoice Number:** {invoice_number}")
         st.write(f"**Invoice Date:** {selected[3]}")
         st.write(f"**Total Amount:** ₹{selected[4]}")
+        st.write(f"**Risk Score:** {selected[6]}/100")
+        st.write(f"**Risk Level:** {selected[7]}")
+        st.write(f"**PO Number:** {selected[8] or 'Not provided'}")
 
-        review = st.session_state.get(
-            f"review_{invoice_id}",
-            {
-                "vendor": vendor,
-                "invoice_number": invoice_number,
-                "issue": "Requires manual invoice review"
-            }
-        )
-
-        st.markdown("---")
         st.subheader("Validation Findings")
-        st.write(review["issue"])
-
-        st.markdown("---")
-        st.subheader("Reviewer Decision")
+        st.write(selected[9] or "No findings recorded.")
 
         decision = st.radio(
-            "Choose your decision",
-            [
-                "Approved",
-                "Rejected",
-                "Correction Required"
-            ]
+            "Reviewer Decision",
+            ["Approved", "Rejected", "Correction Required"]
         )
 
         resolution = st.text_area(
-            "Enter review reason and resolution",
-            placeholder=(
-                "Example: GSTIN was incorrect. "
-                "Invoice returned to vendor for correction."
-            )
+            "Review reason and resolution",
+            placeholder="Explain your decision and any correction required."
         )
 
         if st.button("Submit Review", type="primary"):
 
             if not resolution.strip():
-
-                st.warning(
-                    "Please enter the review reason or resolution."
-                )
+                st.warning("Enter a review reason or resolution.")
 
             else:
-
-                if decision == "Approved":
-                    new_status = "Approved"
-
-                elif decision == "Rejected":
-                    new_status = "Rejected"
-
-                else:
-                    new_status = "Correction Required"
-
-                update_invoice_status(invoice_id, new_status)
+                update_invoice_status(invoice_id, decision)
 
                 if hindsight_available():
-
                     try:
-
                         save_vendor_issue(
                             vendor=vendor,
                             invoice_number=invoice_number,
-                            issue=review["issue"],
+                            issue=selected[9] or "Manual invoice review",
                             resolution=decision + ". " + resolution
                         )
 
-                        st.success(
-                            "Reviewer decision saved to Hindsight!"
-                        )
+                        st.success("Reviewer decision saved to Hindsight.")
 
                     except Exception as error:
-
                         st.error(
-                            "Invoice decision saved locally, "
-                            f"but Hindsight storage failed: {error}"
+                            "Decision saved locally, but Hindsight storage failed: "
+                            f"{error}"
                         )
-
                 else:
+                    st.info("Decision saved locally. Hindsight is not connected yet.")
 
-                    st.warning(
-                        "Decision saved in SQLite. "
-                        "Hindsight memory is not connected yet."
-                    )
-
-                st.success(
-                    f"Invoice status updated: {new_status}"
-                )
-
+                st.success(f"Invoice status updated: {decision}")
                 st.rerun()
